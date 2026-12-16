@@ -1,0 +1,42 @@
+sequenceDiagram
+    autonumber
+    actor U as 用户
+    participant I as 交互与会话层<br/>interactive-mode.ts<br/>agent-session.ts
+    participant A as Agent 执行层<br/>agent.ts / agent-loop.ts
+    participant M as 模型请求层<br/>sdk.ts streamFn /<br/>openai-completions.ts 适配器
+    participant T as read 工具<br/>core/tools/read.ts
+    participant R as 远端 DeepSeek 服务<br/>https://api.deepseek.com
+
+    U->>I: 输入提问并按 Enter<br/>“请用 read 工具读取当前目录的 handoff.txt…”
+    I->>I: defaultEditor.onSubmit(text)<br/>interactive-mode.ts:3325
+    I->>I: run() 中 userInput = await this.getUserInput()<br/>interactive-mode.ts:1294
+    I->>A: this.session.prompt(userInput)<br/>interactive-mode.ts:1296
+    Note over I,A: AgentSession.prompt()（agent-session.ts:2175）<br/>→ _preparePrompt() → _startRun()（1956）
+    I->>A: this.agent.prompt(messages)<br/>agent-session.ts:1982
+    A->>A: Agent.prompt()（agent.ts:382）<br/>→ runPromptMessages()（441）<br/>→ runAgentLoop()（agent-loop.ts:111）→ runLoop()
+    A->>A: 第 1 轮：currentContext.messages 只含本次 user 消息
+    A->>A: streamAssistantResponse()（agent-loop.ts:391）<br/>convertToLlm() 生成 llmContext
+    A->>M: streamFunction(config.model, llmContext, {...})<br/>agent-loop.ts:414
+    M->>M: sdk.ts 注入的 streamFn（sdk.ts:412）<br/>→ modelRuntime.streamSimple(model, context, requestOptions)（422）
+    M->>R: client.chat.completions.create(params, requestOptions).withResponse()<br/>openai-completions.ts:385（DeepSeek provider 复用 openai-completions 适配器）
+    R-->>M: 流式 completion：返回 toolCall<br/>read({ path: "handoff.txt", offset: null, limit: null })
+    M-->>A: AssistantMessageEventStream<br/>（message_update 等流事件）
+    A-->>I: emit message_update（agent-loop.ts:448）
+    I->>I: handleEvent() case "message_update"（interactive-mode.ts:3649）<br/>streamingComponent.updateContent(..., true)， ui.requestRender()
+    A->>A: toolCalls = message.content.filter(c => c.type === "toolCall")<br/>agent-loop.ts:268；executeToolCalls()（279）
+    A->>T: prepared.tool.execute(id, args, signal, ...)<br/>agent-loop.ts:837
+    T->>T: createReadToolDefinition().execute()（read.ts:245）<br/>resolveReadPathAsync() + ops.access()
+    T->>T: isStreamableRange(offset, limit) 为真<br/>→ selectLinesFromStream(ops.createReadStream(...))<br/>read.ts:301-307
+    T->>T: readLocalFileChunks()（read.ts:81-88）<br/>fsOpen + handle.createReadStream({ end, autoClose: false })<br/>逐块 yield Uint8Array（流式分块读取，非整文件缓冲）
+    T-->>A: ToolResultMessage：content 为 handoff.txt 全文文本
+    A-->>I: emit tool_execution_start（497）/ tool_execution_end（926）<br/>emit message_end(toolResult)（953）
+    A->>A: currentContext.messages.push(toolResult)（284）<br/>[P4] 工具结果已加入上下文（285）
+    A->>A: 第 2 轮 runLoop：上下文 = user + assistant(toolCall) + toolResult
+    A->>A: streamAssistantResponse() 再次执行<br/>[P4] Agent 即将请求模型（413）
+    A->>M: 第 2 次 streamFunction(config.model, llmContext, {...})（414）
+    M->>R: 第 2 次 HTTP 流式请求（携带 toolResult 内容）
+    R-->>M: 流式文本：待办与启动命令
+    M-->>A: AssistantMessageEventStream
+    A-->>I: emit message_update（448）与 message_end（466/479）<br/>（无新的 toolCall）
+    I->>I: handleEvent() case "message_end"（interactive-mode.ts:3685）<br/>streamingComponent.updateContent(..., false)， ui.requestRender()
+    I-->>U: 终端显示最终回复（待办 + kawhi-286 启动命令）
