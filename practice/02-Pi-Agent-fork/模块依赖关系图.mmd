@@ -1,0 +1,46 @@
+flowchart TB
+  subgraph BASE["基础层：契约与校验"]
+    telemetry["telemetry"]
+    schema["schema"]
+  end
+  subgraph CAP["独立能力层：界面 / 沙箱 / 协议"]
+    tui["tui"]
+    codemode["codemode"]
+    mcp["mcp"]
+  end
+  subgraph PLAT["平台服务层：对象运行时 / 模型调用"]
+    chord["chord"]
+    ai["ai"]
+  end
+  subgraph RUNTIME["运行时与持久层"]
+    durable["durable"]
+    env["env"]
+    agent["agent"]
+  end
+  subgraph APP["应用层"]
+    coding["coding-agent"]
+  end
+  subgraph EVAL["评估（不在默认构建链）"]
+    evals["evals"]
+  end
+
+  chord --> schema
+  chord --> telemetry
+  ai --> schema
+  ai --> telemetry
+  durable --> chord
+  durable --> ai
+  durable --> codemode
+  durable --> schema
+  durable --> telemetry
+  env --> chord
+  env --> durable
+  agent --> ai
+  agent --> schema
+  coding --> agent
+  coding --> ai
+  coding --> codemode
+  coding --> mcp
+  coding --> tui
+  evals -.->|devDependencies| ai
+  evals -.->|devDependencies| coding
